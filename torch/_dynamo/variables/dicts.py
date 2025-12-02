@@ -20,7 +20,6 @@ None values for efficiency and code reuse.
 
 import collections
 import functools
-import inspect
 import operator
 import types
 from collections.abc import Hashable as py_Hashable, Sequence
@@ -98,12 +97,9 @@ def is_hashable(x: VariableTracker) -> bool:
         return all(is_hashable(e) for e in x.items)
     elif isinstance(x, variables.FrozenDataClassVariable):
         return all(is_hashable(e) for e in x.fields.values())
-    elif (
-        isinstance(x, variables.UserDefinedObjectVariable)
-        and not was_instancecheck_override(x.value)
-        and inspect.getattr_static(x.value, "__hash__") is int.__hash__
-        and isinstance(x.value, int)
-    ):
+    elif isinstance(x, variables.UserDefinedObjectVariable):
+        # User-defined objects are hashable by default (based on id),
+        # unless they define __eq__ without __hash__
         return isinstance(x.value, py_Hashable)
     elif isinstance(x, variables.FunctoolsPartialVariable):
         return (
@@ -192,6 +188,11 @@ class ConstDictVariable(VariableTracker):
                 return variables.FrozenDataClassVariable.HashWrapper(
                     self.vt.python_type(), fields_values
                 )
+            elif isinstance(self.vt, variables.UserDefinedSetVariable):
+                # For user-defined set/frozenset subclasses, use the _set_vt to get
+                # the actual contents. The vt.value may be empty since side_effects
+                # creates an empty object via __new__ without calling __init__.
+                return self.vt._set_vt.as_python_constant()  # pyrefly: ignore
             elif isinstance(self.vt, variables.UserDefinedObjectVariable):
                 # The re module in Python 3.13+ has a dictionary (_cache2) with
                 # an object as key (`class _ZeroSentinel(int): ...`):
@@ -512,7 +513,11 @@ class ConstDictVariable(VariableTracker):
                 )
             )
         elif args[0].source:
+            # Realize the lookup key to install its guard
+            if isinstance(args[0], variables.LazyVariableTracker):
+                args[0].realize()
             if contains:
+                # Key is in the dict - realize the dict's key to install guard
                 self.realize_key_vt(args[0])
             else:
                 self.install_dict_keys_match_guard()
@@ -1083,8 +1088,19 @@ class SetVariable(ConstDictVariable):
         items: list[VariableTracker],
         **kwargs: Any,
     ) -> None:
+        # Items can be either VariableTrackers or _HashableTrackers (from set ops).
+        # For VariableTrackers, realize them to ensure aliasing guards are installed
+        # when the same object appears multiple times.
+        realized_items = []
+        for item in items:
+            if isinstance(item, ConstDictVariable._HashableTracker):
+                # Already a _HashableTracker from a set operation
+                realized_items.append(item)
+            else:
+                # VariableTracker - realize to install guards
+                realized_items.append(item.realize())
         # pyrefly: ignore[bad-assignment]
-        items = dict.fromkeys(items, SetVariable._default_value())
+        items = dict.fromkeys(realized_items, SetVariable._default_value())
         # pyrefly: ignore[bad-argument-type]
         super().__init__(items, **kwargs)
 
