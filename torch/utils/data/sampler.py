@@ -179,8 +179,8 @@ class RandomSampler(Sampler[int]):
             ).tolist()
         else:
             for _ in range(self.num_samples // n):
-                yield from torch.randperm(n, generator=generator).tolist()
-            yield from torch.randperm(n, generator=generator).tolist()[
+                yield from torch.randperm(n, generator=generator).numpy()
+            yield from torch.randperm(n, generator=generator).numpy()[
                 : self.num_samples % n
             ]
 
